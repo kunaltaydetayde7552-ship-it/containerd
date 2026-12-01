@@ -222,6 +222,96 @@ func TestSnapshotterWithRef(t *testing.T) {
 	}
 }
 
+func TestSnapshotterWithRefParentChainID(t *testing.T) {
+	tests := []struct {
+		name       string
+		backendPar string
+		labelPar   string
+		wantExists bool
+	}{
+		{
+			name:       "matching parent chain id",
+			backendPar: "parent-chain-id",
+			labelPar:   "parent-chain-id",
+			wantExists: true,
+		},
+		{
+			name:       "different parent chain id",
+			backendPar: "parent-chain-id",
+			labelPar:   "other-parent-chain-id",
+		},
+		{
+			name:       "missing parent chain id",
+			backendPar: "parent-chain-id",
+		},
+		{
+			name:       "existing root target",
+			wantExists: true,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			backend := &targetParentMismatchSnapshotter{tmpSnapshotter: NewTmpSnapshotter().(*tmpSnapshotter)}
+			ctx, db := testDB(t, withSnapshotter("tmp", func(string) (snapshots.Snapshotter, error) {
+				return backend, nil
+			}))
+			sn := db.Snapshotter("tmp")
+			labels := map[string]string{snapshots.LabelSnapshotRef: "target"}
+			if test.labelPar != "" {
+				labels[snapshotParentChainIDLabel] = test.labelPar
+			}
+
+			if test.backendPar != "" {
+				if _, err := backend.tmpSnapshotter.Prepare(ctx, "parent-active", ""); err != nil {
+					t.Fatal(err)
+				}
+				if err := backend.tmpSnapshotter.Commit(ctx, test.backendPar, "parent-active"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			parent := test.backendPar
+			if _, err := backend.tmpSnapshotter.Prepare(ctx, "target-active", parent, snapshots.WithLabels(labels)); err != nil {
+				t.Fatal(err)
+			}
+			if err := backend.tmpSnapshotter.Commit(ctx, "target", "target-active", snapshots.WithLabels(labels)); err != nil {
+				t.Fatal(err)
+			}
+
+			_, err := sn.Prepare(ctx, "target-active", "", snapshots.WithLabels(labels))
+			if test.wantExists {
+				if err == nil || !errdefs.IsAlreadyExists(err) {
+					t.Fatalf("expected already exists, got %v", err)
+				}
+			} else if err == nil || !errdefs.IsNotFound(err) {
+				t.Fatalf("expected not found, got %v", err)
+			}
+		})
+	}
+}
+
+type targetParentMismatchSnapshotter struct {
+	*tmpSnapshotter
+}
+
+func (s *targetParentMismatchSnapshotter) Prepare(ctx context.Context, key, parent string, opts ...snapshots.Opt) ([]mount.Mount, error) {
+	var base snapshots.Info
+	for _, opt := range opts {
+		if err := opt(&base); err != nil {
+			return nil, err
+		}
+	}
+	if target := base.Labels[snapshots.LabelSnapshotRef]; target != "" {
+		s.l.Lock()
+		exists := len(s.targets[target]) > 0
+		s.l.Unlock()
+		if exists {
+			return nil, fmt.Errorf("found target: %w", errdefs.ErrAlreadyExists)
+		}
+	}
+	return s.tmpSnapshotter.Prepare(ctx, key, parent, opts...)
+}
+
 func TestFilterInheritedLabels(t *testing.T) {
 	tests := []struct {
 		labels   map[string]string

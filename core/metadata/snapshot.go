@@ -37,6 +37,8 @@ import (
 	errbolt "go.etcd.io/bbolt/errors"
 )
 
+const snapshotParentChainIDLabel = "containerd.io/snapshot/parent-chain-id"
+
 const (
 	inheritedLabelsPrefix = "containerd.io/snapshot/"
 )
@@ -387,14 +389,18 @@ func (s *snapshotter) createSnapshot(ctx context.Context, key, parent string, re
 	if errdefs.IsAlreadyExists(err) {
 		if target != "" {
 			var tinfo *snapshots.Info
-			filter := fmt.Sprintf(`labels.%q==%s,parent==%q`, snapshots.LabelSnapshotRef, target, bparent)
+			lookupParent := bparent
+			if parent == "" {
+				lookupParent = base.Labels[snapshotParentChainIDLabel]
+			}
+			filter := fmt.Sprintf(`labels.%q==%s,parent==%q`, snapshots.LabelSnapshotRef, target, lookupParent)
 			if err := s.Snapshotter.Walk(ctx, func(ctx context.Context, i snapshots.Info) error {
 				if tinfo == nil && i.Kind == snapshots.KindCommitted {
 					if i.Labels[snapshots.LabelSnapshotRef] != target {
 						// Walk did not respect filter
 						return nil
 					}
-					if i.Parent != bparent {
+					if i.Parent != lookupParent {
 						// Walk did not respect filter
 						return nil
 					}
